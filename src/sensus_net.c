@@ -39,6 +39,175 @@ static struct {
 } n;
 static int sock_init_done;
 
+/* ---- Sensus firewall & network framework (from OpenIHU internet-requests sample) ----
+ * An ordinary connect() fails with error 10013 on the car unless we BOTH:
+ *   1. register the host with QVICIFStreamCore (QtVictoriaIF.dll) on the main thread
+ *   2. add hard-permit rules (flags = 8) to the Windows firewall (fwpuclnt.dll) */
+
+#define FW_APP_NAME L"VolvoYouTube"
+
+typedef struct { const char *p; unsigned n; } stream_text;
+typedef struct { void *const *vtable; } stream_callback;
+
+static void *(*stream_instance)(void);
+static int (*stream_set_on)(void *core, const stream_callback *, unsigned short);
+static int (*stream_set_off)(void *core);
+static int (*stream_connect)(void *core, const stream_text *url, unsigned short, int, const stream_text *);
+static int (*stream_control)(void *core, int what);
+static void *g_core;
+static volatile int g_answered;
+static volatile int g_reg_state;   /* 0 idle, 1 register req, 2 release req, 3 done */
+static char g_reg_addr[192];
+static HANDLE g_reg_done;
+
+static void on_stream_nothing(void *me) { (void)me; }
+static void on_stream_status(void *me, int status, const void *data, unsigned len)
+{
+  (void)me; (void)data; (void)len;
+  LOG("[net] framework says %d (0 is yes)", status);
+  g_answered = 1;
+}
+static void *const g_stream_vtable[4] = {
+  (void *)on_stream_nothing, (void *)on_stream_nothing,
+  (void *)on_stream_status,  (void *)on_stream_nothing
+};
+static const stream_callback g_stream_callback = { g_stream_vtable };
+
+static void register_host(const char *address)
+{
+  static const stream_text none = { "", 0 };
+  stream_text url;
+  int on, a = 0, b = 0;
+  url.p = address;
+  url.n = (unsigned)vu_str_len(address);
+  g_answered = 0;
+  if (!stream_control) {
+    HANDLE m = LoadLibraryW(L"QtVictoriaIF.dll");
+    if (!m) { LOG("[net] no QtVictoriaIF.dll, error %u", (unsigned)GetLastError()); return; }
+    stream_instance = (void *(*)(void))GetProcAddressW(m, L"?GetInstance@QVICIFStreamCore@@SAPAV1@XZ");
+    stream_set_on = (int (*)(void *, const stream_callback *, unsigned short))GetProcAddressW(m, L"?SetOnEventCallback@QVICIFStreamCore@@QAA_NPAVAbstractQVICIFStreamCoreCallback@@G@Z");
+    stream_set_off = (int (*)(void *))GetProcAddressW(m, L"?SetOffEventCallback@QVICIFStreamCore@@QAA_NXZ");
+    stream_connect = (int (*)(void *, const stream_text *, unsigned short, int, const stream_text *))GetProcAddressW(m, L"?RequestStreamConnection@QVICIFStreamCore@@QBA?AW4QVICIF_RES_TYPE@1@UQVICIF_Common_String@@GW4QVICIF_STREAM_TYPE@1@0@Z");
+    if (stream_instance && stream_set_on && stream_set_off && stream_connect)
+      stream_control = (int (*)(void *, int))GetProcAddressW(m, L"?RequestStreamControl@QVICIFStreamCore@@QBA?AW4QVICIF_RES_TYPE@1@W4QVICIF_CONTROL_TYPE@1@@Z");
+    if (!stream_control) { LOG("[net] QtVictoriaIF.dll lacks a function"); return; }
+  }
+  g_core = stream_instance();
+  if (!g_core) { LOG("[net] no StreamCore"); return; }
+  on = stream_set_on(g_core, &g_stream_callback, 100) & 0xff;
+  if (!on) g_core = 0;
+  else if ((a = stream_connect(g_core, &url, 1, 0, &none)) == 1) b = stream_control(g_core, 0);
+  LOG("[net] host registered: %d %d %d (1 1 1 is good)", on, a, b);
+}
+
+static void give_host_back(void)
+{
+  if (!g_core) return;
+  stream_control(g_core, 1);
+  stream_set_off(g_core);
+  g_core = 0;
+}
+
+void net_init_main(void)
+{
+  if (!g_reg_done) g_reg_done = CreateEventW(0, FALSE, FALSE, 0);
+}
+
+void net_main_poll(void)
+{
+  int s = __atomic_load_n(&g_reg_state, __ATOMIC_ACQUIRE);
+  if (s == 1) {
+    register_host(g_reg_addr);
+    __atomic_store_n(&g_reg_state, 3, __ATOMIC_RELEASE);
+    if (g_reg_done) EventModify(g_reg_done, EVENT_SET);
+  } else if (s == 2) {
+    give_host_back();
+    __atomic_store_n(&g_reg_state, 3, __ATOMIC_RELEASE);
+    if (g_reg_done) EventModify(g_reg_done, EVENT_SET);
+  }
+}
+
+static void host_acquire(const char *address)
+{
+  int i;
+  if (!g_reg_done) return;
+  vu_str_copy(g_reg_addr, sizeof g_reg_addr, address);
+  __atomic_store_n(&g_reg_state, 1, __ATOMIC_RELEASE);
+  WaitForSingleObject(g_reg_done, 1000);
+  for (i = 0; i < 40 && g_core && !g_answered; i++) Sleep(50);
+}
+
+static void host_release(void)
+{
+  if (!g_reg_done) return;
+  __atomic_store_n(&g_reg_state, 2, __ATOMIC_RELEASE);
+  WaitForSingleObject(g_reg_done, 500);
+}
+
+typedef struct { unsigned a; unsigned short b, c; BYTE d[8]; } fw_guid;
+typedef struct { unsigned type; union { unsigned u; const void *p; } v; } fw_value;
+typedef struct { fw_guid field; unsigned match; fw_value value; } fw_condition;
+typedef struct { fw_guid key; const wchar_t *name, *text; unsigned flags, wait, pid; const void *sid; const wchar_t *user; BOOL kernel; } fw_session;
+typedef struct { fw_guid key; const wchar_t *name, *text; unsigned flags; const void *provider; unsigned blob[2]; unsigned short weight, pad; } fw_sublayer;
+typedef struct {
+  fw_guid key; const wchar_t *name, *text; unsigned flags; const void *provider; unsigned blob[2];
+  fw_guid layer, sublayer; fw_value weight; unsigned nconditions; fw_condition *conditions; unsigned action; fw_guid callout;
+  unsigned pad, context[4]; void *reserved; unsigned pad2, id[2]; fw_value effective;
+} fw_filter;
+_Static_assert(sizeof(fw_condition) == 28 && sizeof(fw_session) == 48 && sizeof(fw_sublayer) == 44 && sizeof(fw_filter) == 152, "fwpmtypes.h");
+
+static const fw_guid FW_LAYER_CONNECT_V4 = { 0xc38d57d1, 0x05a7, 0x4c33, { 0x90, 0x4f, 0x7f, 0xbc, 0xee, 0xe6, 0x0e, 0x82 } };
+static const fw_guid FW_PROTOCOL         = { 0x3971ef2b, 0x623e, 0x4f9a, { 0x8c, 0xb1, 0x6e, 0x79, 0xb8, 0x06, 0xb9, 0xa7 } };
+static const fw_guid FW_REMOTE_PORT      = { 0xc35a604d, 0xd22b, 0x4e1a, { 0x91, 0xb4, 0x68, 0xf6, 0x74, 0xee, 0x67, 0x4b } };
+static const fw_guid FW_OUR_SUBLAYER     = { 0x8f3a41c2, 0x7b91, 0x4e64, { 0x92, 0x18, 0x5c, 0x0d, 0xa7, 0x3b, 0xe1, 0x4f } };
+
+static void open_firewall(void)
+{
+  static const struct { unsigned protocol, port; } RULE[3] = { { 6, 443 }, { 6, 80 }, { 17, 53 } };
+  static const unsigned HIGHEST[2] = { 0xffffffffu, 0xffffffffu };
+  static HANDLE engine;
+  HANDLE m, e = 0;
+  DWORD (*engine_open)(const wchar_t *, unsigned, void *, const fw_session *, HANDLE *);
+  DWORD (*sublayer_add)(HANDLE, const fw_sublayer *, void *);
+  DWORD (*filter_add)(HANDLE, const fw_filter *, void *, unsigned *);
+  fw_session session;
+  fw_sublayer layer;
+  DWORD r;
+  int i;
+  if (engine) return;
+  m = LoadLibraryW(L"fwpuclnt.dll");
+  engine_open = m ? (DWORD (*)(const wchar_t *, unsigned, void *, const fw_session *, HANDLE *))GetProcAddressW(m, L"FwpmEngineOpen0") : 0;
+  sublayer_add = m ? (DWORD (*)(HANDLE, const fw_sublayer *, void *))GetProcAddressW(m, L"FwpmSubLayerAdd0") : 0;
+  filter_add = m ? (DWORD (*)(HANDLE, const fw_filter *, void *, unsigned *))GetProcAddressW(m, L"FwpmFilterAdd0") : 0;
+  if (!engine_open || !sublayer_add || !filter_add) { LOG("[net] no firewall functions"); return; }
+  memset(&session, 0, sizeof session);
+  session.name = FW_APP_NAME; session.text = FW_APP_NAME; session.flags = 1;
+  r = engine_open(0, 10, 0, &session, &e);
+  if (r) { LOG("[net] firewall cannot be opened: %x", (unsigned)r); return; }
+  memset(&layer, 0, sizeof layer);
+  layer.key = FW_OUR_SUBLAYER; layer.name = FW_APP_NAME; layer.text = FW_APP_NAME; layer.weight = 0xffff;
+  r = sublayer_add(e, &layer, 0);
+  LOG("[net] firewall layer: %x (0 is good)", (unsigned)r);
+  for (i = 0; i < 3; i++) {
+    unsigned id[2] = { 0, 0 };
+    fw_condition when[2];
+    fw_filter f;
+    memset(when, 0, sizeof when);
+    when[0].field = FW_PROTOCOL;    when[0].value.type = 1; when[0].value.v.u = RULE[i].protocol;
+    when[1].field = FW_REMOTE_PORT; when[1].value.type = 2; when[1].value.v.u = RULE[i].port;
+    memset(&f, 0, sizeof f);
+    f.name = FW_APP_NAME; f.text = FW_APP_NAME;
+    f.layer = FW_LAYER_CONNECT_V4; f.sublayer = FW_OUR_SUBLAYER;
+    f.weight.type = 4; f.weight.v.p = HIGHEST;
+    f.nconditions = 2; f.conditions = when;
+    f.action = 0x1002;   /* permit */
+    f.flags = 8;         /* hard permit: without it connect still gives 10013 */
+    r = filter_add(e, &f, 0, id);
+    LOG("[net] firewall opened for port %u: %x (0 is good)", RULE[i].port, (unsigned)r);
+  }
+  engine = e;
+}
+
 static int sock_init(void)
 {
   static unsigned char wsa[1024];
@@ -205,13 +374,15 @@ static int tls_handshake(unsigned int s, const char *host, char *err, int errcap
   get_seed(seed);
   br_ssl_engine_inject_entropy(&tls.cc.eng, seed, sizeof seed);
   if (!br_ssl_client_reset(&tls.cc, host, 0)) {
-    vu_str_copy(err, errcap, br_error_text(br_ssl_engine_last_error(&tls.cc.eng), err, 120));
+    char t[128];
+    vu_str_copy(err, errcap, br_error_text(br_ssl_engine_last_error(&tls.cc.eng), t, sizeof t));
     return -1;
   }
   for (;;) {
     unsigned st = br_ssl_engine_current_state(&tls.cc.eng);
     if (st & BR_SSL_CLOSED) {
-      vu_str_copy(err, errcap, br_error_text(br_ssl_engine_last_error(&tls.cc.eng), err, 120));
+      char t[128];
+      vu_str_copy(err, errcap, br_error_text(br_ssl_engine_last_error(&tls.cc.eng), t, sizeof t));
       return -1;
     }
     if (st & BR_SSL_SENDREC) {
@@ -297,7 +468,8 @@ static int tls_recv_all(unsigned int s, char *resp, int respcap, char *err, int 
     }
     if (st & BR_SSL_CLOSED) {
       int e = br_ssl_engine_last_error(&tls.cc.eng);
-      if (total == 0 && e != 0) vu_str_copy(err, errcap, br_error_text(e, err, 120));
+      char t[128];
+      if (total == 0 && e != 0) vu_str_copy(err, errcap, br_error_text(e, t, sizeof t));
       break;
     }
     break;
@@ -382,27 +554,35 @@ static int tcp_connect(const char *host, unsigned short port, unsigned int *out_
   hostent_w *he;
   sockaddr_in_w sa;
   if (!sock_init()) { vu_str_copy(err, errcap, "network (ws2.dll) not available"); return -1; }
-  if (!parse_ipv4(host, &ip)) {
-    he = n.gethostbyname(host);
-    if (!he || !he->h_addr_list || !he->h_addr_list[0]) {
-      vu_str_copy(err, errcap, "server name cannot be resolved");
-      return -1;
-    }
-    memcpy(&ip, he->h_addr_list[0], 4);
-  }
-  s = n.socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-  if (s == SOCK_ERR) { vu_str_copy(err, errcap, "socket failed"); return -1; }
-  memset(&sa, 0, sizeof sa);
-  sa.family = AF_INET;
-  sa.port = port_bytes(port);
-  sa.ip = ip;
-  if (n.connect(s, (const void *)&sa, sizeof sa) != 0) {
-    vu_str_copy(err, errcap, "server unreachable");
+  open_firewall();
+  if (parse_ipv4(host, &ip)) {
+    s = n.socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s == SOCK_ERR) { vu_str_copy(err, errcap, "socket failed"); return -1; }
+    memset(&sa, 0, sizeof sa);
+    sa.family = AF_INET; sa.port = port_bytes(port); sa.ip = ip;
+    if (n.connect(s, (const void *)&sa, sizeof sa) == 0) { *out_s = s; return 0; }
+    LOG("[net] connect %s:%u error %d", host, (unsigned)port, n.error ? n.error() : 0);
     n.close(s);
+    vu_str_copy(err, errcap, "server unreachable");
     return -1;
   }
-  *out_s = s;
-  return 0;
+  he = n.gethostbyname(host);
+  if (!he || !he->h_addr_list || !he->h_addr_list[0]) {
+    vu_str_copy(err, errcap, "server name cannot be resolved");
+    return -1;
+  }
+  for (int i = 0; he->h_addr_list[i]; i++) {
+    memcpy(&ip, he->h_addr_list[i], 4);
+    s = n.socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s == SOCK_ERR) { vu_str_copy(err, errcap, "socket failed"); return -1; }
+    memset(&sa, 0, sizeof sa);
+    sa.family = AF_INET; sa.port = port_bytes(port); sa.ip = ip;
+    if (n.connect(s, (const void *)&sa, sizeof sa) == 0) { *out_s = s; return 0; }
+    LOG("[net] connect %s[%d]:%u error %d", host, i + 1, (unsigned)port, n.error ? n.error() : 0);
+    n.close(s);
+  }
+  vu_str_copy(err, errcap, "server unreachable");
+  return -1;
 }
 
 int net_request(const char *method, const char *url, const char *headers, const char *body,
@@ -430,13 +610,16 @@ int net_request(const char *method, const char *url, const char *headers, const 
     while (*p >= '0' && *p <= '9') { pv = pv * 10 + (*p - '0'); p++; d++; }
     if (d && pv > 0 && pv < 65536) port = (unsigned short)pv;
   }
+  char reg_addr[192];
   path[pi++] = '/';
   while (*p && pi < 510) path[pi++] = *p++;
   path[pi] = 0;
-  if (tcp_connect(host, port, &s, err, errcap) != 0) return -1;
+  vu_fmt(reg_addr, sizeof reg_addr, "%s://%s:%u/", tls_mode ? "https" : "http", host, (unsigned)port);
+  host_acquire(reg_addr);
+  if (tcp_connect(host, port, &s, err, errcap) != 0) { host_release(); return -1; }
   reqcap = 2048 + pi + vu_str_len(headers ? headers : "") + vu_str_len(body ? body : "");
   req = (char *)ihu_alloc((size_t)reqcap);
-  if (!req) { vu_str_copy(err, errcap, "out of memory"); n.close(s); return -1; }
+  if (!req) { vu_str_copy(err, errcap, "out of memory"); n.close(s); host_release(); return -1; }
   {
     vu_buf b;
     vu_buf_init(&b, req, reqcap);
@@ -464,11 +647,12 @@ int net_request(const char *method, const char *url, const char *headers, const 
 
   if (tls_mode) {
     int body_off = -1, content_len = -1, chunked = 0, nread;
-    if (tls_handshake(s, host, err, errcap) != 0) { ihu_free(req); n.close(s); return -1; }
-    if (tls_send(s, req, reqlen, err, errcap) != 0) { ihu_free(req); n.close(s); return -1; }
+    if (tls_handshake(s, host, err, errcap) != 0) { ihu_free(req); n.close(s); host_release(); return -1; }
+    if (tls_send(s, req, reqlen, err, errcap) != 0) { ihu_free(req); n.close(s); host_release(); return -1; }
     ihu_free(req);
     nread = tls_recv_all(s, resp, respcap, err, errcap);
     n.close(s);
+    host_release();
     if (nread <= 0) {
       if (err && !*err) vu_str_copy(err, errcap, "no HTTP reply");
       return -1;
@@ -484,6 +668,7 @@ int net_request(const char *method, const char *url, const char *headers, const 
     vu_str_copy(err, errcap, "send failed");
     ihu_free(req);
     n.close(s);
+    host_release();
     return -1;
   }
   ihu_free(req);
@@ -499,6 +684,7 @@ int net_request(const char *method, const char *url, const char *headers, const 
     resp[total] = 0;
   }
   n.close(s);
+  host_release();
   {
     int body_off = -1, content_len = -1, chunked = 0;
     if (parse_http_reply(resp, total, status, &body_off, &content_len, &chunked) < 0) {

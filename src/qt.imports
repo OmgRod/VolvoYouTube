@@ -32,7 +32,7 @@
 ?staticMetaObject@QObject@@2UQMetaObject@@B data
 ?property@QObject@@QBA?AVQVariant@@PBD@Z
 ?toString@QVariant@@QBA?AVQString@@XZ
-?toInt@QVariant@@QBAHXZ
+?toInt@QVariant@@QBAHPA_N@Z
 ??0QVariant@@QAA@ABV0@@Z
 @dll Qt5Gui.dll
 ??0QGuiApplication@@QAA@AAHPAPADH@Z

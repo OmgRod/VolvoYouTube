@@ -123,9 +123,9 @@ Item {
             MouseArea {
                 id: trackArea
                 anchors.fill: parent; anchors.leftMargin: -14; anchors.rightMargin: -14
-                onPressed: function(mouse) { trackWrap.dragging = true; trackWrap.dragPart = Math.max(0, Math.min(1, mouse.x / width)); }
-                onPositionChanged: function(mouse) { if (trackWrap.dragging) trackWrap.dragPart = Math.max(0, Math.min(1, mouse.x / width)); }
-                onReleased: function(mouse) { if (trackWrap.dragging) { trackWrap.dragging = false; trackWrap.seekAt(mouse.x); } }
+                onPressed: { trackWrap.dragging = true; trackWrap.dragPart = Math.max(0, Math.min(1, mouse.x / width)); }
+                onPositionChanged: { if (trackWrap.dragging) trackWrap.dragPart = Math.max(0, Math.min(1, mouse.x / width)); }
+                onReleased: { if (trackWrap.dragging) { trackWrap.dragging = false; trackWrap.seekAt(mouse.x); } }
             }
         }
         Text {

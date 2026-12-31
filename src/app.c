@@ -29,6 +29,7 @@ static command queue[16];
 static int qhead, qtail;
 static HANDLE wake_event;
 static HANDLE worker_thread;
+static volatile int stopping;
 
 static vu_item list[LIST_MAX], suggestions[SUG_MAX], history[HIST_MAX];
 static int list_n, sug_n, hist_n, selected = -1;
@@ -981,8 +982,9 @@ static void handle(command *c)
 static DWORD worker(void *arg)
 {
   (void)arg;
-  for (;;) {
+  while (!stopping) {
     DWORD w = WaitForSingleObject(wake_event, 100);
+    if (stopping) break;
     if (w == WAIT_OBJECT_0) {
       for (;;) {
         command c;
@@ -1050,7 +1052,13 @@ void app_start(void)
 
 void app_stop(void)
 {
-  if (worker_thread) TerminateProcess(worker_thread, 0);
+  stopping = 1;
+  if (wake_event) EventModify(wake_event, EVENT_SET);
+  if (worker_thread) {
+    WaitForSingleObject(worker_thread, 500);
+    CloseHandle(worker_thread);
+    worker_thread = 0;
+  }
   log_flush();
 }
 

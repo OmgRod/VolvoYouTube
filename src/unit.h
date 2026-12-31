@@ -36,6 +36,9 @@ void settings_load(void);
 void settings_save(void);
 
 /* ---- sensus_net.c ---- */
+/* Main-thread helpers for QVICIFStreamCore host registration (called from shell.cpp). */
+void net_init_main(void);
+void net_main_poll(void);
 /* Returns body length, or -1 on error (err has a short reason). Plain HTTP and
  * HTTPS with BearSSL (real certificate and hostname check). */
 int net_request(const char *method, const char *url, const char *headers, const char *body,

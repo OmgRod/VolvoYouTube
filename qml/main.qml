@@ -14,6 +14,7 @@ Item {
     property int safeY: 0
     property int safeWidth: 0
     property int safeHeight: 0
+    property int freeY: 0
     property int rootWidth: 768
     property int rootHeight: 1024
     property int layoutState: 0
@@ -83,9 +84,9 @@ Item {
 
     // ---- safe place on the screen ----
     property int areaX: safeX
-    property int areaY: safeY
+    property int areaY: layoutState === 3 && freeY > safeY ? freeY : safeY
     property int areaW: safeWidth > 0 ? safeWidth : width
-    property int areaH: safeHeight > 0 ? safeHeight : height
+    property int areaH: (safeHeight > 0 ? safeHeight : height) - (areaY - safeY)
     property int margin: 20
     property int innerW: areaW - 2 * margin
 
@@ -257,7 +258,13 @@ Item {
         }
     }
 
-    Rectangle { anchors.fill: parent; color: plane.fullscreenMode === 1 ? "#000000" : plane.back }
+    Rectangle {
+        x: plane.safeWidth > 0 ? plane.safeX : 0
+        y: plane.safeHeight > 0 ? plane.safeY : 0
+        width: plane.safeWidth > 0 ? plane.safeWidth : parent.width
+        height: plane.safeHeight > 0 ? plane.safeHeight : parent.height
+        color: plane.fullscreenMode === 1 ? "#000000" : plane.back
+    }
 
 
     // =====================================================================

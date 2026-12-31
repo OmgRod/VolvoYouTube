@@ -78,7 +78,7 @@ public:
   QVariant(int v);
   QVariant(const QString &s);
   ~QVariant();
-  int toInt() const;
+  int toInt(bool *ok = 0) const;
   QString toString() const;
 private:
   alignas(8) char d[16];

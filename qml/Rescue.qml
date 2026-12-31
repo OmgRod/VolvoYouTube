@@ -19,8 +19,8 @@ Item {
     Column {
         x: plane.safeX + 40; y: plane.safeY + 40; spacing: 24
         width: (plane.safeWidth > 0 ? plane.safeWidth : plane.width) - 80
-        Text { text: "XC90Jelly: this page does not work"; color: "#e3e3e3"; font.pixelSize: 36 }
+        Text { text: "VolvoYouTube: this page does not work"; color: "#e3e3e3"; font.pixelSize: 36 }
         Text { width: parent.width; wrapMode: Text.WordWrap; color: "#c4c7c5"; font.pixelSize: 26; textFormat: Text.PlainText
-               text: "Something in it does not fit this unit. What went wrong is in XC90Jelly.log in the folder homebrew/logs/XC90Jelly." }
+               text: "Something in it does not fit this unit. What went wrong is in VolvoYouTube.log in the folder homebrew/logs/VolvoYouTube." }
     }
 }

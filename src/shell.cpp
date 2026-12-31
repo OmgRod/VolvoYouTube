@@ -3,36 +3,41 @@
 #include "view.h"
 #include "app.h"
 
-/* ---- meta-object of VUShell (3 slots: onWill, onDid, onCommand) ---- */
+/* ---- meta-object of VUShell (4 slots: onWill, onDid, onCommand, onFrame) ---- */
+enum { SHELL_NAMES = 6, SHELL_SLOTS = 4 };
+
 static const struct {
-  QByteArrayData data[4];
-  char chars[32];
+  QByteArrayData data[SHELL_NAMES];
+  char chars[40];
 } shell_strings = {
   {
-    { -1, 7, 0, 4 * 16 - 0 * 16 + 0 },      /* 0 "VUShell" */
-    { -1, 6, 0, 4 * 16 - 1 * 16 + 8 },      /* 1 "onWill" */
-    { -1, 5, 0, 4 * 16 - 2 * 16 + 15 },     /* 2 "onDid" */
-    { -1, 9, 0, 4 * 16 - 3 * 16 + 21 }      /* 3 "onCommand" */
+    { -1, 7, 0, (SHELL_NAMES - 0) * 16 + 0 },      /* 0 "VUShell" */
+    { -1, 6, 0, (SHELL_NAMES - 1) * 16 + 8 },      /* 1 "onWill" */
+    { -1, 0, 0, (SHELL_NAMES - 2) * 16 + 15 },     /* 2 "" */
+    { -1, 5, 0, (SHELL_NAMES - 3) * 16 + 16 },     /* 3 "onDid" */
+    { -1, 9, 0, (SHELL_NAMES - 4) * 16 + 22 },     /* 4 "onCommand" */
+    { -1, 7, 0, (SHELL_NAMES - 5) * 16 + 32 }      /* 5 "onFrame" */
   },
-  "VUShell\0onWill\0onDid\0onCommand\0"
+  "VUShell\0onWill\0\0onDid\0onCommand\0onFrame"
 };
 
 static const unsigned shell_data[] = {
   7,        /* revision */
   0,        /* class name */
   0, 0,     /* class info */
-  3, 14,    /* methods: count, offset */
+  SHELL_SLOTS, 14,    /* methods: count, offset */
   0, 0,     /* properties */
   0, 0,     /* enums */
   0, 0,     /* constructors */
   0,        /* flags */
   0,        /* signal count */
   /* slots: name, argc, parameters, tag, flags (public slot) */
-  1, 0, 29, 2, 0x0a,
-  2, 0, 29, 2, 0x0a,
-  3, 0, 29, 2, 0x0a,
+  1, 0, 34, 2, 0x0a,
+  3, 0, 35, 2, 0x0a,
+  4, 0, 36, 2, 0x0a,
+  5, 0, 37, 2, 0x0a,
   /* parameters: return type only (void) */
-  43, 43, 43,
+  43, 43, 43, 43,
   0
 };
 
@@ -63,7 +68,7 @@ public:
   QQuickView *const view;
   VUShell(QQuickView *v, QIVIBuiltInSystemUI *ui)
     : QObject(0), view(v), sysui(ui), timer(0), ticks(0), changing(false), allowed(false), loaded(false),
-      described(0), beats(0) { memset(&last, 0, sizeof last); }
+      frames(0), blank(0), described(0), beats(0) { memset(&last, 0, sizeof last); }
 
   const QMetaObject *metaObject() const override { return &shell_meta; }
   void *qt_metacast(const char *name) override { return name && same(name, "VUShell") ? this : QObject::qt_metacast(name); }
@@ -72,8 +77,8 @@ public:
     id = QObject::qt_metacall(c, id, a);
     if (id < 0) return id;
     if (c == QMetaObject::InvokeMetaMethod) {
-      if (id < 3) shell_static_metacall(this, c, id, a);
-      id -= 3;
+      if (id < SHELL_SLOTS) shell_static_metacall(this, c, id, a);
+      id -= SHELL_SLOTS;
     }
     return id;
   }
@@ -82,11 +87,11 @@ public:
   void set(const char *name, int v) { if (root()) root()->setProperty(name, QVariant(v)); }
   void set(const char *name, const char *utf8)
   {
-    static wchar_t w[8192];
+    static wchar_t w[24576];
     if (!root()) return;
     if (!utf8) utf8 = "";
-    int n = MultiByteToWideChar(65001, 0, utf8, -1, w, 8192);
-    if (n <= 0) for (n = 0; n < 8191 && (w[n] = (wchar_t)(unsigned char)utf8[n]); n++) ;
+    int n = MultiByteToWideChar(65001, 0, utf8, -1, w, 24576);
+    if (n <= 0) for (n = 0; n < 24575 && (w[n] = (wchar_t)(unsigned char)utf8[n]); n++) ;
     else n--;
     QString q = QString::fromWCharArray((const ushort_t *)w, n);
     root()->setProperty(name, QVariant(q));
@@ -119,6 +124,8 @@ public:
   {
     LOG("[view] notifyWillSetWidgetState");
     changing = true;
+    described = 0;
+    watch();
     sysui->reportWillSetWidgetStateCompleted(QIVIBuiltInSystemUI::PausingResultNoCapture);
   }
   void onDid()
@@ -127,14 +134,16 @@ public:
     changing = false;
     applyLayout();
     sysui->reportDidSetWidgetStateCompleted(QIVIBuiltInSystemUI::DrawingResultFirstDrawCompleted);
+    watch();
   }
+  void onFrame() { if (!frames++) LOG("[view] first frame drawn"); }
   void onCommand()
   {
     int what = 0, value = 0;
     char server[300], user[128], pass[128], search[128];
     if (!root()) return;
-    what = root()->property("cmdWhat").toInt();
-    value = root()->property("cmdValue").toInt();
+    what = root()->property("cmdWhat").toInt(0);
+    value = root()->property("cmdValue").toInt(0);
     get("serverText", server, sizeof server);
     get("userText", user, sizeof user);
     get("passText", pass, sizeof pass);
@@ -152,7 +161,10 @@ public:
       last.x = 0; last.y = 0; last.width = 768; last.height = 1024; last.layoutState = 4;
       place();
       render(true);
-    } else applyLayout();
+    } else {
+      applyLayout();
+      watch();
+    }
     push(true);
   }
 
@@ -162,9 +174,12 @@ public:
     SystemUI_LayoutInfo l = sysui->getWidgetAttribute();
     int now = l.layoutState == 2 ? 1 : 2;
     if (described != now) { described = now; describe(sysui, now == 1); }
-    if (l.x != last.x || l.y != last.y || l.width != last.width || l.height != last.height || l.layoutState != last.layoutState) {
+    if (changing && l.layoutState != 3 && l.layoutState != 4) return;
+    if (l.x != last.x || l.y != last.y || l.width != last.width || l.height != last.height ||
+        l.secondaryY != last.secondaryY || l.layoutState != last.layoutState) {
       last = l;
-      LOG("[view] layout x=%d y=%d w=%d h=%d state=%u", l.x, l.y, l.width, l.height, l.layoutState);
+      LOG("[view] layout x=%d y=%d w=%d h=%d touch=%d,%d state=%u", l.x, l.y, l.width, l.height,
+          l.secondaryX, l.secondaryY, l.layoutState);
       place();
     }
     render(l.layoutState == 3 || l.layoutState == 4);
@@ -172,8 +187,10 @@ public:
 
   void place()
   {
+    int top = last.layoutState == 3 && last.secondaryY > last.y && last.secondaryY < last.y + last.height - 100
+              ? last.secondaryY : last.y;
     set("safeX", last.x); set("safeY", last.y); set("safeWidth", last.width);
-    set("safeHeight", last.height); set("layoutState", (int)last.layoutState);
+    set("safeHeight", last.height); set("freeY", top); set("layoutState", (int)last.layoutState);
     if (last.width > 0 && last.height > 0) { set("rootWidth", last.width); set("rootHeight", last.height); }
   }
 
@@ -208,19 +225,41 @@ public:
     lastView = v;
   }
 
+  void watch()
+  {
+    ticks = 24;
+    if (!timer) timer = startTimer(250, Qt::CoarseTimer);
+  }
+
 protected:
   void timerEvent(QTimerEvent *e) override
   {
-    if (e->timerId() != beat) return;
-    if (++beats % 4 == 0) applyLayout();
-    else if (allowed && ticks++ % 4 == 0) { applyLayout(); }
-    push(false);
+    if (e->timerId() == beat) {
+      net_main_poll();
+      if (++beats % 4 == 0 && !timer) applyLayout();
+      push(false);
+      return;
+    }
+    applyLayout();
+    if (allowed && !frames && ++blank % 8 == 0) {
+      LOG("[view] no frame drawn yet: the window is shown again");
+      view->window()->hide();
+      view->window()->show();
+      view->window()->requestActivate();
+      if (blank < 40) ticks = 24;
+    }
+    if (--ticks <= 0 && timer) {
+      killTimer(timer);
+      timer = 0;
+      LOG("[view] settled: state %u, %u frames drawn", last.layoutState, frames);
+    }
   }
 
 private:
   QIVIBuiltInSystemUI *sysui;
   int timer, ticks, beat;
   bool changing, allowed, loaded;
+  unsigned frames, blank;
   int described;
   unsigned beats;
   SystemUI_LayoutInfo last;
@@ -235,6 +274,7 @@ static void shell_static_metacall(QObject *o, QMetaObject::Call c, int id, void 
   if (id == 0) s->onWill();
   else if (id == 1) s->onDid();
   else if (id == 2) s->onCommand();
+  else if (id == 3) s->onFrame();
 }
 
 static bool link_signal(QObject *sender, const char *signal, QObject *receiver, const char *slot, const char *what)
@@ -266,12 +306,16 @@ static bool load_ivi()
 
 VUShell *shell_start(QQuickView *view)
 {
+  net_init_main();
   QIVIBuiltInSystemUI *sysui = load_ivi() ? new (ihu_alloc(1024)) QIVIBuiltInSystemUI() : 0;
   shell_meta.d.superdata = qobject_meta_import;
   VUShell *shell = new (ihu_alloc(sizeof(VUShell) + 64)) VUShell(view, sysui);
+  link_signal(view->object(), "2frameSwapped()", shell, "1onFrame()", "frameSwapped");
   if (sysui) {
     link_signal(sysui->object(), "2notifyWillSetWidgetState()", shell, "1onWill()", "notifyWillSetWidgetState");
     link_signal(sysui->object(), "2notifyDidSetWidgetState()", shell, "1onDid()", "notifyDidSetWidgetState");
+    SystemUI_StartUpInfo st = sysui->requestGetStartUpInformation();
+    LOG("[view] start-up info: resume=%u category=%u audio=%u", st.isResume, st.appCategory, st.audioPriority);
     sysui->requestSwitchImageOperationOnTile(true);
   }
   return shell;

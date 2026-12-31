@@ -16,12 +16,12 @@ const wchar_t *g_app;
 static QString qs(const wchar_t *s) { return QString::fromWCharArray((const ushort_t *)s, (int)ihu_wcslen(s)); }
 static void on_qt_message(QtMsgType type, const QMessageLogContext &, const QString &text)
 {
-  wchar_t buf[600];
+  char buf[600];
   int i = 0;
   const ushort_t *u = text.utf16();
-  for (; u && u[i] && i < 599; i++) buf[i] = (wchar_t)(u[i] < 128 ? u[i] : '?');
+  for (; u && u[i] && i < 599; i++) buf[i] = (char)(u[i] < 128 ? u[i] : '?');
   buf[i] = 0;
-  LOG("[qt %d] %S", (int)type, buf);
+  LOG("[qt %d] %s", (int)type, buf);
 }
 
 extern "C" int ihu_main(void)
@@ -31,15 +31,13 @@ extern "C" int ihu_main(void)
   wchar_t dir[260], path[400], qdir[340];
   int n = (int)GetModuleFileNameW(0, dir, 260);
   while (n > 0 && dir[n - 1] != L'\\') n--;
-  dir[n] = 0;                                              /* ...\0x5843394A\app\ */
+  dir[n] = 0;                                              /* ...\0x000000E2\app\ */
   {
     int b = n - 1;
     while (b > 0 && dir[b - 1] != L'\\') b--;
     for (int i = 0; i < b && i < 259; i++) g_base[i] = dir[i];
     wsprintfW(path, L"%sdata", g_base);
     CreateDirectoryW(path, 0);
-    wsprintfW(path, L"%scache", dir);
-    (void)path;
     wsprintfW(data, L"%sdata\\", g_base);
     g_data = data;
     wsprintfW(appbuf, L"%s", dir);
@@ -49,9 +47,14 @@ extern "C" int ihu_main(void)
   }
   log_start();
   args_get(&args);
-  LOG("[view] VolvoYouTube %s in %S, %d arguments", VU_CLIENT_VERSION, dir, args.argc - 1);
+  {
+    char dir_a[260];
+    int i = 0;
+    for (; dir[i] && i < 259; i++) dir_a[i] = (char)(dir[i] < 128 ? dir[i] : '?');
+    dir_a[i] = 0;
+    LOG("[view] VolvoYouTube %s in %s, %d arguments", VU_CLIENT_VERSION, dir_a, args.argc - 1);
+  }
   settings_load();
-  app_start();
 
   wsprintfW(qdir, L"%sqml", dir);
   wsprintfW(path, L"%s\\main.qml", qdir);
@@ -75,6 +78,7 @@ extern "C" int ihu_main(void)
     wsprintfW(path, L"%s\\Rescue.qml", qdir);
     view->setSource(QUrl::fromLocalFile(qs(path)));
   }
+  app_start();
   shell_qml_loaded(shell);
   LOG("[view] entering the event loop");
   int rc = QGuiApplication::exec();

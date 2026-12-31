@@ -142,12 +142,12 @@ Item {
                         Press {
                             width: 210; height: 54; small: true; quiet: true
                             label: "Clear Cache"
-                            onHit: plane.send(13, 0)
+                            onHit: plane.send(12, 0)
                         }
                         Press {
                             width: 210; height: 54; small: true; quiet: true
                             label: "Clear History"
-                            onHit: plane.send(14, 0)
+                            onHit: plane.send(16, 0)
                         }
                     }
                 }

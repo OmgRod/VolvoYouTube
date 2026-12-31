@@ -30,7 +30,9 @@ sys.path.insert(0, os.path.join(HERE, "ihu"))
 import manifest  # noqa: E402
 import toolchain  # noqa: E402
 
-SDK, OUT, SRC, CORE, BR = (os.path.join(HERE, *p) for p in (("ihu", "openihu"), ("build",), ("src",), ("core",), ("third_party", "bearssl")))
+_CLONED_SDK = os.path.normpath(os.path.join(HERE, "..", "OpenIHU", "sdk"))
+SDK = _CLONED_SDK if os.path.isdir(_CLONED_SDK) else os.path.join(HERE, "ihu", "openihu")
+OUT, SRC, CORE, BR = (os.path.join(HERE, *p) for p in (("build",), ("src",), ("core",), ("third_party", "bearssl")))
 CONF = manifest.read_conf(os.path.join(HERE, "app.conf"))
 BR_FLAGS = "-w -DBR_USE_WIN32_RAND=0 -DBR_USE_WIN32_TIME=0 -DBR_USE_UNIX_TIME=0 -DBR_USE_URANDOM=0 -DBR_USE_GETENTROPY=0 -DBR_LE_UNALIGNED=0 -DBR_BE_UNALIGNED=0".split()
 
