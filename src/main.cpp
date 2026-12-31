@@ -78,8 +78,8 @@ extern "C" int ihu_main(void)
     wsprintfW(path, L"%s\\Rescue.qml", qdir);
     view->setSource(QUrl::fromLocalFile(qs(path)));
   }
-  app_start();
   shell_qml_loaded(shell);
+  app_start();
   LOG("[view] entering the event loop");
   int rc = QGuiApplication::exec();
   LOG("[view] exit %d", rc);

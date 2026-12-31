@@ -13,7 +13,6 @@ int ihu_main(void);
 
 void  ihu_log(LPCWSTR fmt, ...);        /* -> OutputDebugStringW (+ log file) */
 void  ihu_log_to_file(LPCWSTR path);    /* also append log lines to this file */
-extern void (*ihu_log_also)(const char *line, unsigned n);   /* added to the SDK: gets each line too (applog.h) */
 void *ihu_alloc(size_t n);              /* zeroed */
 void  ihu_free(void *p);
 void *ihu_read_file(LPCWSTR path, DWORD *size);
@@ -27,7 +26,7 @@ int memcmp(const void *a, const void *b, size_t n);
 size_t strlen(const char *s);
 
 /* Where things live on the IHU */
-#define IHU_APL_DIR     L"\\SD2\\APL"             /* app partition (flash block 32141790 / USB load mode) */
+#define IHU_APL_DIR     L"\\SD2\\APL"             /* app partition (flash block 32141790) */
 #define IHU_OPENIHU_DIR L"\\SD2\\APL\\OpenIHU"    /* OpenIHU convention for our files */
 #ifdef __cplusplus
 }
