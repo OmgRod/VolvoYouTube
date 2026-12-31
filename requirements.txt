@@ -1,0 +1,6 @@
+# Build and run helpers for VolvoYouTube.
+#   python build.py setup   installs these
+ziglang>=0.11
+pillow
+cryptography
+PySide6>=6.5

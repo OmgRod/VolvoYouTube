@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Windows|x64">
+      <Configuration>Windows</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Sensus Package|x64">
+      <Configuration>Sensus Package</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Sensus VBF|x64">
+      <Configuration>Sensus VBF</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Core Tests|x64">
+      <Configuration>Core Tests</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <VCProjectVersion>17.0</VCProjectVersion>
+    <ProjectGuid>{7B2E8D0A-5C41-4F8E-9A77-1D3C6B9F2E10}</ProjectGuid>
+    <Keyword>MakeFileProj</Keyword>
+    <RootNamespace>VolvoYouTube</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Label="Configuration">
+    <ConfigurationType>Makefile</ConfigurationType>
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <PlatformToolset>v143</PlatformToolset>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Windows|x64'">
+    <NMakeBuildCommandLine>python build.py check-win</NMakeBuildCommandLine>
+    <NMakeReBuildCommandLine>python build.py check-win</NMakeReBuildCommandLine>
+    <NMakeCleanCommandLine>python build.py clean</NMakeCleanCommandLine>
+    <NMakeOutput>platform\windows\app.py</NMakeOutput>
+    <NMakePreprocessorDefinitions>WIN32</NMakePreprocessorDefinitions>
+    <NMakeIncludeSearchPath>.</NMakeIncludeSearchPath>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Sensus Package|x64'">
+    <NMakeBuildCommandLine>python build.py package</NMakeBuildCommandLine>
+    <NMakeReBuildCommandLine>python build.py package</NMakeReBuildCommandLine>
+    <NMakeCleanCommandLine>python build.py clean</NMakeCleanCommandLine>
+    <NMakeOutput>build\pkg\VolvoYouTube.exe</NMakeOutput>
+    <NMakePreprocessorDefinitions>WIN32</NMakePreprocessorDefinitions>
+    <NMakeIncludeSearchPath>.</NMakeIncludeSearchPath>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Sensus VBF|x64'">
+    <NMakeBuildCommandLine>python build.py car AA</NMakeBuildCommandLine>
+    <NMakeReBuildCommandLine>python build.py car AA</NMakeReBuildCommandLine>
+    <NMakeCleanCommandLine>python build.py clean</NMakeCleanCommandLine>
+    <NMakeOutput>build\car\VolvoYou_v0.1.0.vbf</NMakeOutput>
+    <NMakePreprocessorDefinitions>WIN32</NMakePreprocessorDefinitions>
+    <NMakeIncludeSearchPath>.</NMakeIncludeSearchPath>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Core Tests|x64'">
+    <NMakeBuildCommandLine>python build.py test</NMakeBuildCommandLine>
+    <NMakeReBuildCommandLine>python build.py test</NMakeReBuildCommandLine>
+    <NMakeCleanCommandLine>python build.py clean</NMakeCleanCommandLine>
+    <NMakeOutput>build\host\core_test.exe</NMakeOutput>
+    <NMakePreprocessorDefinitions>WIN32</NMakePreprocessorDefinitions>
+    <NMakeIncludeSearchPath>.</NMakeIncludeSearchPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <ClInclude Include="core\vu_youtube.h" />
+    <ClInclude Include="core\vu_json.h" />
+    <ClInclude Include="core\vu_util.h" />
+    <ClInclude Include="src\app.h" />
+    <ClInclude Include="src\app.c" />
+    <ClInclude Include="platform\windows\app.py" />
+    <ClInclude Include="qml\main.qml" />
+    <None Include="README.md" />
+    <None Include="docs\DETAILS.md" />
+    <None Include="docs\YOUTUBE_API.md" />
+    <None Include="docs\VERIFY_ON_CAR.md" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>

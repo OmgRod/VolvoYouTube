@@ -1,0 +1,29 @@
+# Build outputs
+build/
+dist/
+x64/
+VolvoYouTube/x64/
+
+# Visual Studio
+.vs/
+*.user
+*.suo
+*.sln.docstates
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Compiled binaries & VBFs
+*.o
+*.obj
+*.exe
+*.pdb
+*.vbf
+
+# OS
+Thumbs.db
+.DS_Store

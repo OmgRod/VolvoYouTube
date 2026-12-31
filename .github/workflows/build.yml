@@ -1,0 +1,58 @@
+name: Build VolvoYouTube (Windows & Sensus VBF)
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pyinstaller
+
+      - name: Run core unit tests
+        run: python build.py test
+
+      - name: Check Windows app
+        run: python build.py check-win
+
+      - name: Build Windows executable
+        run: |
+          pyinstaller --noconfirm --onefile --windowed --name VolvoYouTube --add-data "qml;qml" --add-data "assets;assets" platform/windows/app.py
+
+      - name: Build Sensus VBF
+        run: python build.py car AA
+
+      - name: Validate Sensus VBF with deploy-vbf.py
+        shell: pwsh
+        run: |
+          $vbf = Get-ChildItem -Path build/car -Filter *.vbf | Select-Object -First 1
+          if (-not $vbf) { throw "No VBF file generated" }
+          python tools/deploy-vbf.py info $vbf.FullName
+
+      - name: Upload Windows EXE artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VolvoYouTube-Windows
+          path: dist/VolvoYouTube.exe
+
+      - name: Upload Sensus VBF artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VolvoYouTube-Sensus-VBF
+          path: build/car/*.vbf
