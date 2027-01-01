@@ -43,7 +43,11 @@ static int scan(scan_item *items, int most)
     if (n >= most) break;
     memset(&items[n], 0, sizeof items[n]);
     items[n].e.bytes = ((int64_t)fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
+#ifdef VU_IHU
     items[n].e.last_used = ((int64_t)fd.ftLastWriteTime.hi << 32) | fd.ftLastWriteTime.lo;
+#else
+    items[n].e.last_used = ((int64_t)fd.ftLastWriteTime.dwHighDateTime << 32) | fd.ftLastWriteTime.dwLowDateTime;
+#endif
     {
       int i = 0;
       while (fd.cFileName[i] && i < 79) { items[n].name[i] = fd.cFileName[i]; i++; }

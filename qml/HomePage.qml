@@ -97,7 +97,7 @@ Item {
             }
             Press {
                 width: 190; height: 60; quiet: true; label: "Settings"
-                onHit: plane.goto(3)
+                onHit: plane.navigateTo(3)
             }
         }
     }
@@ -212,7 +212,7 @@ Item {
                 visible: modelData.offline === 1
                 anchors { right: parent.right; rightMargin: 12; verticalCenter: parent.verticalCenter }
                 width: 110; height: 48; small: true; quiet: true; label: "Delete"
-                onHit: app.send(25, 0, modelData.id)
+                onHit: plane.send(25, 0, modelData.id)
             }
         }
     }

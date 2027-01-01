@@ -391,6 +391,7 @@ static int tls_handshake(unsigned int s, const char *host, char *err, int errcap
       br_ssl_engine_sendrec_ack(&tls.cc.eng, n);
       continue;
     }
+    if (st & BR_SSL_SENDAPP) return 0;      /* handshake done */
     if (st & BR_SSL_RECVREC) {
       size_t room;
       unsigned char *b = br_ssl_engine_recvrec_buf(&tls.cc.eng, &room);
@@ -401,7 +402,6 @@ static int tls_handshake(unsigned int s, const char *host, char *err, int errcap
       br_ssl_engine_recvrec_ack(&tls.cc.eng, (size_t)got);
       continue;
     }
-    if (st & BR_SSL_SENDAPP) return 0;      /* handshake done */
     vu_str_copy(err, errcap, "TLS handshake stalled");
     return -1;
   }
@@ -525,10 +525,13 @@ static int finish_http_reply(char *resp, int total, int body_off, int content_le
   if (chunked) {
     int rp = body_off, wp = body_off, end = total;
     while (rp < end) {
-      int sz = 0, d = 0; char c;
+      int sz = 0, d = 0, ext = 0; char c;
       while (rp < end && (c = resp[rp]) != '\r' && c != '\n') {
-        int h = vu_hex_val(c);
-        if (h >= 0) { sz = sz * 16 + h; d++; }
+        if (c == ';') ext = 1;
+        if (!ext) {
+          int h = vu_hex_val(c);
+          if (h >= 0) { sz = sz * 16 + h; d++; }
+        }
         rp++;
       }
       while (rp < end && (resp[rp] == '\r' || resp[rp] == '\n')) rp++;
@@ -588,7 +591,7 @@ static int tcp_connect(const char *host, unsigned short port, unsigned int *out_
 int net_request(const char *method, const char *url, const char *headers, const char *body,
                 char *resp, int respcap, int *status, char *err, int errcap)
 {
-  char host[128], path[512];
+  char host[128], path[2048];
   const char *p;
   unsigned short port = 80;
   int tls_mode = 0, hi = 0, pi = 0;
@@ -611,8 +614,8 @@ int net_request(const char *method, const char *url, const char *headers, const 
     if (d && pv > 0 && pv < 65536) port = (unsigned short)pv;
   }
   char reg_addr[192];
-  path[pi++] = '/';
-  while (*p && pi < 510) path[pi++] = *p++;
+  if (*p != '/') path[pi++] = '/';
+  while (*p && pi < 2047) path[pi++] = *p++;
   path[pi] = 0;
   vu_fmt(reg_addr, sizeof reg_addr, "%s://%s:%u/", tls_mode ? "https" : "http", host, (unsigned)port);
   host_acquire(reg_addr);

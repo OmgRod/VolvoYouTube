@@ -29,7 +29,7 @@ extern wchar_t g_base[260];     /* package folder */
 typedef struct {
   char lang[8];
   char country[8];
-  char visitor[400];
+  char visitor[1024];
 } settings_t;
 extern settings_t g_set;
 void settings_load(void);

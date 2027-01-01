@@ -87,11 +87,11 @@ public:
   void set(const char *name, int v) { if (root()) root()->setProperty(name, QVariant(v)); }
   void set(const char *name, const char *utf8)
   {
-    static wchar_t w[24576];
+    static wchar_t w[49152];
     if (!root()) return;
     if (!utf8) utf8 = "";
-    int n = MultiByteToWideChar(65001, 0, utf8, -1, w, 24576);
-    if (n <= 0) for (n = 0; n < 24575 && (w[n] = (wchar_t)(unsigned char)utf8[n]); n++) ;
+    int n = MultiByteToWideChar(65001, 0, utf8, -1, w, 49152);
+    if (n <= 0) for (n = 0; n < 49151 && (w[n] = (wchar_t)(unsigned char)utf8[n]); n++) ;
     else n--;
     QString q = QString::fromWCharArray((const ushort_t *)w, n);
     root()->setProperty(name, QVariant(q));
@@ -140,7 +140,7 @@ public:
   void onCommand()
   {
     int what = 0, value = 0;
-    char server[300], user[128], pass[128], search[128];
+    char server[300], user[128], pass[128], search[256], cmdtext[256];
     if (!root()) return;
     what = root()->property("cmdWhat").toInt(0);
     value = root()->property("cmdValue").toInt(0);
@@ -148,15 +148,17 @@ public:
     get("userText", user, sizeof user);
     get("passText", pass, sizeof pass);
     get("searchText", search, sizeof search);
+    get("cmdText", cmdtext, sizeof cmdtext);
     LOG("[view] command %d value %d", what, value);
-    app_submit(what, value, server, user, pass, search);
+    app_submit(what, value, server, user, pass, cmdtext[0] ? cmdtext : search);
+    push(false);
   }
 
   void start()
   {
     loaded = true;
     beats = 0;
-    beat = startTimer(100, Qt::CoarseTimer);
+    beat = startTimer(250, Qt::CoarseTimer);
     if (!sysui) {
       last.x = 0; last.y = 0; last.width = 768; last.height = 1024; last.layoutState = 4;
       place();

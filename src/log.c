@@ -3,8 +3,13 @@
  * loses the last line; the file is capped by trimming only at start-up. */
 #include "unit.h"
 
+#ifdef VU_IHU
 #define LOG_FOLDER L"\\HDD3\\homebrew\\logs\\VolvoYouTube"
 #define LOG_FILE   L"\\HDD3\\homebrew\\logs\\VolvoYouTube\\VolvoYouTube.log"
+#else
+#define LOG_FOLDER L"build\\sensus_sim_data"
+#define LOG_FILE   L"build\\sensus_sim_data\\VolvoYouTube.log"
+#endif
 #define LOG_MAX    (2u * 1024 * 1024)
 
 static lock lk;
@@ -14,10 +19,15 @@ static HANDLE out = INVALID_HANDLE_VALUE;
 void log_start(void)
 {
   lock_init(&lk);
+#ifdef VU_IHU
   CreateDirectoryW(L"\\HDD3", 0);
   CreateDirectoryW(L"\\HDD3\\homebrew", 0);
   CreateDirectoryW(L"\\HDD3\\homebrew\\logs", 0);
   CreateDirectoryW(LOG_FOLDER, 0);
+#else
+  CreateDirectoryW(L"build", 0);
+  CreateDirectoryW(LOG_FOLDER, 0);
+#endif
   out = CreateFileW(LOG_FILE, GENERIC_WRITE | GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, 0,
                     OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
   if (out == INVALID_HANDLE_VALUE) { ready = 0; return; }

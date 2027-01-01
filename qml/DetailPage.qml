@@ -92,8 +92,8 @@ Item {
                 width: Math.min(parent.width, authorLabel.width + 44); height: 46; small: true; quiet: true
                 label: ""
                 onHit: {
-                    if ((plane.detail.channelId || "") !== "") app.send(28, 0, plane.detail.channelId);
-                    else app.send(3, 0, plane.detail.author);
+                    if ((plane.detail.channelId || "") !== "") plane.send(28, 0, plane.detail.channelId);
+                    else plane.send(3, 0, plane.detail.author);
                 }
                 Text {
                     id: authorLabel

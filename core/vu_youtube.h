@@ -47,7 +47,7 @@ extern "C" {
 #define VU_URL_CAP      2048
 #define VU_DESC_CAP     2048
 #define VU_TEXT_CAP     512
-#define VU_TOKEN_CAP    512
+#define VU_TOKEN_CAP    1024
 
 typedef struct {
   char id[VU_ID_CAP];
@@ -57,7 +57,9 @@ typedef struct {
   char views[VU_META_CAP];
   char date[VU_META_CAP];
   char thumb_url[320];
+  char cover[420];
   int is_live;
+  int is_channel;
 } vu_item;
 
 typedef struct {
@@ -68,6 +70,7 @@ typedef struct {
 
 typedef struct {
   char id[VU_ID_CAP];
+  char channel_id[64];
   char title[VU_TITLE_CAP];
   char author[VU_AUTHOR_CAP];
   char views[VU_META_CAP];
@@ -94,12 +97,30 @@ typedef struct {
   char likes[32];
 } vu_comment;
 
+typedef struct {
+  char url[VU_URL_CAP];
+  char name[64];
+  char lang[16];
+  int is_asr;
+} vu_caption_track;
+
+typedef struct {
+  int start_ms;
+  int dur_ms;
+  char text[256];
+} vu_caption_cue;
+
 /* ---- URLs and request bodies ---- */
 int vu_innertube_url(char *out, int cap, const char *api_name);
 int vu_visitor_headers(char *out, int cap);
 int vu_req_search(char *out, int cap, const char *query, const char *lang, const char *country);
+int vu_req_search_cont(char *out, int cap, const char *token, const char *lang, const char *country);
 int vu_req_home(char *out, int cap, const char *lang, const char *country);
 int vu_req_home_visitor(char *out, int cap, const char *lang, const char *country, const char *visitor);
+int vu_req_browse_cont(char *out, int cap, const char *token, const char *lang, const char *country,
+                       const char *visitor);
+int vu_req_channel(char *out, int cap, const char *channel_id, const char *lang, const char *country,
+                   const char *visitor);
 int vu_req_next(char *out, int cap, const char *video_id, const char *lang, const char *country,
                 const char *visitor, int for_comments);
 int vu_req_comments(char *out, int cap, const char *token, const char *lang, const char *country,
@@ -112,6 +133,7 @@ int vu_req_thumbnail(char *out, int cap, const char *video_id, const char *quali
 
 /* ---- parsers ---- */
 int vu_parse_visitor(const vu_json *j, char *out, int cap);
+int vu_parse_continuation(const vu_json *j, char *out, int cap);
 int vu_parse_search(const vu_json *j, vu_item *out, int max_items, vu_list *info);
 int vu_parse_home(const vu_json *j, vu_item *out, int max_items, vu_list *info);
 int vu_parse_next(const vu_json *j, vu_video *video, vu_item *suggestions, int max_suggestions,
@@ -119,6 +141,8 @@ int vu_parse_next(const vu_json *j, vu_video *video, vu_item *suggestions, int m
 int vu_parse_player(const vu_json *j, vu_video *video);
 int vu_parse_comments(const vu_json *j, vu_comment *out, int max_comments, int *count,
                       char *next_token, int next_cap);
+int vu_parse_captions(const vu_json *j, vu_caption_track *out, int max_tracks);
+int vu_parse_json3_cues(const vu_json *j, vu_caption_cue *out, int max_cues);
 
 /* ---- small helpers shared with hosts ---- */
 int vu_format_ms(char *out, int cap, int64_t ms);

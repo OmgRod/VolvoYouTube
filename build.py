@@ -6,6 +6,7 @@
   python build.py win --shots <dir>   render the live pages to PNG files and exit
   python build.py check-win      check the Windows app files and PySide6 import
   python build.py test           build and run the shared core unit tests
+  python build.py sensus-sim     build sensus_sim.dll and run the C Sensus simulator
   python build.py package        build build/pkg: the app folder as it sits on the car unit
   python build.py car <XX>       the same, then build/car/VolvoYouT_v0.1.0.vbf (USB install)
   python build.py clean          delete the build folder
@@ -149,6 +150,30 @@ def check_win():
     print("Windows app check passed")
 
 
+def sensus_sim(run_host=True):
+    """Build sensus_sim.dll (native Windows C core + app.c + BearSSL) and run the QML-only host."""
+    sim_dir = os.path.join(OUT, "sensus_sim")
+    br_dir = os.path.join(sim_dir, "br")
+    os.makedirs(br_dir, exist_ok=True)
+    inc = ["-I", os.path.join(HERE, "platform", "sensus_sim"), "-I", CORE, "-I", SRC, "-I", os.path.join(BR, "inc")]
+    br_inc = ["-I", os.path.join(BR, "src"), "-I", os.path.join(BR, "inc")]
+    br_flags = ["-w", "-DBR_USE_WIN32_RAND=1", "-DBR_USE_WIN32_TIME=1"]
+    obj = lambda f, d=sim_dir: os.path.join(d, os.path.splitext(os.path.basename(f))[0] + ".o")
+    br_src = sorted(glob.glob(os.path.join(BR, "src", "**", "*.c"), recursive=True))
+    src_c = [os.path.join(SRC, f) for f in ("app.c", "cache.c", "settings.c", "trust_anchors.c", "log.c")]
+    shim = os.path.join(HERE, "platform", "sensus_sim", "sensus_win_shim.c")
+    jobs = [(["gcc", "-O2", "-std=c99"] + br_flags + br_inc, f, obj(f, br_dir)) for f in br_src]
+    jobs += [(["gcc", "-O2", "-std=c99"] + inc, f, obj(f)) for f in sorted(glob.glob(os.path.join(CORE, "*.c")))]
+    jobs += [(["gcc", "-O2", "-std=c99"] + inc, f, obj(f)) for f in src_c]
+    jobs += [(["gcc", "-O2", "-std=c99"] + inc, shim, obj(shim))]
+    compile_all(jobs)
+    dll = os.path.join(sim_dir, "sensus_sim.dll")
+    run(["gcc", "-shared", "-o", dll] + [j[2] for j in jobs] + ["-lws2_32", "-ladvapi32", "-lshell32"])
+    print("built", dll)
+    if run_host:
+        run([sys.executable, os.path.join(HERE, "platform", "sensus_sim", "sim_host.py")])
+
+
 def test():
     out_dir = os.path.join(OUT, "host")
     core_objs = [host_obj(f, out_dir, "gcc", ["-std=c99"]) for f in sorted(glob.glob(os.path.join(CORE, "*.c")))]
@@ -173,6 +198,10 @@ if __name__ == "__main__":
         check_win()
     elif a == ["test"]:
         test()
+    elif a == ["sensus-sim"]:
+        sensus_sim(True)
+    elif a == ["sensus-sim", "--build-only"]:
+        sensus_sim(False)
     elif a == ["package"]:
         package()
     elif len(a) == 2 and a[0] == "car":

@@ -65,7 +65,7 @@ extern "C" int ihu_main(void)
   view->setResizeMode(QQuickView::SizeRootObjectToView);
   {
     QSurfaceFormat f = view->window()->requestedFormat();
-    f.setSamples(8);
+    f.setSamples(0);
     view->window()->setFormat(f);
     view->window()->resize(768, 1024);
     view->quickWindow()->setColor(QColor(Qt::transparent));

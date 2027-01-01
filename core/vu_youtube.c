@@ -90,6 +90,20 @@ int vu_req_search(char *out, int cap, const char *query, const char *lang, const
   return !b.over;
 }
 
+int vu_req_search_cont(char *out, int cap, const char *token, const char *lang, const char *country)
+{
+  vu_buf b;
+  vu_buf_init(&b, out, cap);
+  vu_puts(&b, "{\"context\":{\"client\":{\"hl\":");
+  vu_put_json_string(&b, lang && *lang ? lang : "en");
+  vu_puts(&b, ",\"gl\":");
+  vu_put_json_string(&b, country && *country ? country : "US");
+  vu_puts(&b, ",\"clientName\":\"MWEB\",\"clientVersion\":\"2.20241202.07.00\"}},\"continuation\":");
+  vu_put_json_string(&b, token ? token : "");
+  vu_putc(&b, '}');
+  return !b.over;
+}
+
 int vu_req_home(char *out, int cap, const char *lang, const char *country)
 {
   vu_buf b;
@@ -107,6 +121,32 @@ int vu_req_home_visitor(char *out, int cap, const char *lang, const char *countr
   vu_puts(&b, "{\"context\":{\"client\":");
   put_vr_client(&b, lang, country, visitor);
   vu_puts(&b, "},\"browseId\":\"FEwhat_to_watch\"}");
+  return !b.over;
+}
+
+int vu_req_browse_cont(char *out, int cap, const char *token, const char *lang, const char *country,
+                       const char *visitor)
+{
+  vu_buf b;
+  vu_buf_init(&b, out, cap);
+  vu_puts(&b, "{\"context\":{\"client\":");
+  put_vr_client(&b, lang, country, visitor);
+  vu_puts(&b, "},\"continuation\":");
+  vu_put_json_string(&b, token ? token : "");
+  vu_putc(&b, '}');
+  return !b.over;
+}
+
+int vu_req_channel(char *out, int cap, const char *channel_id, const char *lang, const char *country,
+                   const char *visitor)
+{
+  vu_buf b;
+  vu_buf_init(&b, out, cap);
+  vu_puts(&b, "{\"context\":{\"client\":");
+  put_vr_client(&b, lang, country, visitor);
+  vu_puts(&b, "},\"browseId\":");
+  vu_put_json_string(&b, channel_id ? channel_id : "");
+  vu_putc(&b, '}');
   return !b.over;
 }
 
@@ -244,10 +284,51 @@ static int item_seen(const item_sink *s, const char *id)
   return 0;
 }
 
+static int parse_channel_renderer(const vu_jval *cr, vu_item *it)
+{
+  const vu_jval *x, *th, *thumbs;
+  memset(it, 0, sizeof *it);
+  x = vu_obj_get(cr, "channelId");
+  if (!x || x->type != VU_STR || !x->str[0]) return 0;
+  vu_str_copy(it->id, sizeof it->id, x->str);
+  it->is_channel = 1;
+  text_of(vu_obj_get(cr, "title"), it->title, sizeof it->title);
+  if (!it->title[0]) text_of(vu_obj_get(cr, "displayName"), it->title, sizeof it->title);
+  if (!it->title[0]) vu_str_copy(it->title, sizeof it->title, "Channel");
+  text_of(vu_obj_get(cr, "subscriberCountText"), it->author, sizeof it->author);
+  if (!it->author[0]) text_of(vu_obj_get(cr, "videoCountText"), it->author, sizeof it->author);
+  if (!it->author[0]) vu_str_copy(it->author, sizeof it->author, "YouTube Channel");
+  vu_str_copy(it->duration, sizeof it->duration, "CHANNEL");
+  th = vu_obj_get(cr, "thumbnail");
+  thumbs = th ? vu_obj_get(th, "thumbnails") : 0;
+  if (thumbs && thumbs->type == VU_ARR) {
+    const char *u = 0;
+    for (const vu_jval *t = thumbs->child; t; t = t->next) {
+      const vu_jval *url = vu_obj_get(t, "url");
+      if (url && url->type == VU_STR && url->str[0]) u = url->str;
+    }
+    if (u) {
+      if (u[0] == '/' && u[1] == '/') vu_fmt(it->thumb_url, sizeof it->thumb_url, "https:%s", u);
+      else vu_str_copy(it->thumb_url, sizeof it->thumb_url, u);
+    }
+  }
+  return 1;
+}
+
 static void walk_items(const vu_jval *v, item_sink *s)
 {
   if (!v) return;
   if (v->type == VU_OBJ) {
+    const vu_jval *cr = vu_obj_get(v, "compactChannelRenderer");
+    if (!cr) cr = vu_obj_get(v, "channelRenderer");
+    if (cr && cr->type == VU_OBJ) {
+      vu_item it;
+      if (parse_channel_renderer(cr, &it) && !item_seen(s, it.id)) {
+        if (s->count < s->max) s->out[s->count++] = it;
+        else { s->total++; s->truncated = 1; }
+      }
+      return;
+    }
     const vu_jval *r = vu_obj_get(v, "videoWithContextRenderer");
     if (!r) r = vu_obj_get(v, "compactVideoRenderer");
     if (r && r->type == VU_OBJ) {
@@ -349,6 +430,13 @@ static void parse_metadata_renderer(const vu_jval *m, vu_video *v)
       if (o) {
         text_of(vu_obj_get(o, "title"), v->author, sizeof v->author);
         if (!v->author[0]) text_of(vu_obj_get(o, "channelName"), v->author, sizeof v->author);
+        if (!v->channel_id[0]) {
+          const vu_jval *ne = vu_obj_get(o, "navigationEndpoint");
+          const vu_jval *be = ne ? vu_obj_get(ne, "browseEndpoint") : 0;
+          const vu_jval *bid = be ? vu_obj_get(be, "browseId") : 0;
+          if (bid && bid->type == VU_STR && bid->str[0])
+            vu_str_copy(v->channel_id, sizeof v->channel_id, bid->str);
+        }
       }
     }
   }
@@ -375,7 +463,13 @@ static void walk_next(const vu_jval *v, next_sink *s)
     m = vu_obj_get(v, "videoMetadataViewModel");
     if (m && m->type == VU_OBJ) {
       const vu_jval *t = vu_obj_get(m, "title");
+      const vu_jval *sub = vu_obj_get(m, "videoSubtitle");
+      const vu_jval *vm = sub ? vu_obj_get(sub, "videoSubtitleViewModel") : 0;
       if (t) text_of(t, s->video->title, sizeof s->video->title);
+      if (vm && vm->type == VU_OBJ) {
+        if (!s->video->author[0]) text_of(vu_obj_get(vm, "subtitle"), s->video->author, sizeof s->video->author);
+        if (!s->video->views[0]) text_of(vu_obj_get(vm, "viewCount"), s->video->views, sizeof s->video->views);
+      }
       if (s->video->title[0]) s->got_meta = 1;
       return;
     }
@@ -528,6 +622,7 @@ int vu_parse_player(const vu_json *j, vu_video *video)
     const vu_jval *formats = vu_obj_get(sd, "formats");
     const vu_jval *hls = vu_obj_get(sd, "hlsManifestUrl");
     const vu_jval *pick = 0;
+    if (!hls || hls->type != VU_STR || !hls->str[0]) hls = vu_obj_get(sd, "hls_manifest_url");
     if (formats && formats->type == VU_ARR) {
       for (const vu_jval *f = formats->child; f; f = f->next) {
         const vu_jval *url = vu_obj_get(f, "url");
@@ -546,9 +641,42 @@ int vu_parse_player(const vu_json *j, vu_video *video)
     }
     if (hls && hls->type == VU_STR && hls->str[0]) {
       vu_str_copy(video->hls_url, sizeof video->hls_url, hls->str);
-      if (!video->quality[0]) vu_str_copy(video->quality, sizeof video->quality, "HLS 1080p");
+      if (!video->quality[0]) {
+        const vu_jval *ad = vu_obj_get(sd, "adaptiveFormats");
+        const vu_jval *best = 0;
+        int best_h = 0;
+        if (ad && ad->type == VU_ARR) {
+          for (const vu_jval *f = ad->child; f; f = f->next) {
+            const vu_jval *mime = vu_obj_get(f, "mimeType");
+            const vu_jval *ql = vu_obj_get(f, "qualityLabel");
+            const char *p;
+            int height, low, best_low;
+            if (!mime || mime->type != VU_STR ||
+              (!has_substr(mime->str, "avc1") && !has_substr(mime->str, "vp09")) ||
+                !ql || ql->type != VU_STR || !ql->str[0]) continue;
+            height = (int)vu_int_val(vu_obj_get(f, "height"), 0);
+            if (height <= 0) {
+              for (p = ql->str; *p >= '0' && *p <= '9'; p++) height = height * 10 + (*p - '0');
+            }
+            low = height > 0 && height <= 360;
+            best_low = best && best_h > 0 && best_h <= 360;
+            if (!best || (low && !best_low) ||
+                (low == best_low && ((low && height > best_h) ||
+                                     (!low && height > 0 && (best_h <= 0 || height < best_h))))) {
+              best = f;
+              best_h = height;
+            }
+          }
+        }
+        if (best && best_h > 0 && best_h <= 360) {
+          char label[32];
+          format_label(best, video);
+          vu_str_copy(label, sizeof label, video->quality);
+          vu_fmt(video->quality, sizeof video->quality, "HLS %s", label);
+        } else vu_str_copy(video->quality, sizeof video->quality, "HLS (360p target)");
+      }
     }
-    if (!found) {
+    if (!found && !video->hls_url[0]) {
       const vu_jval *ad = vu_obj_get(sd, "adaptiveFormats");
       if (ad && ad->type == VU_ARR) {
         /* Remember one video quality for the label, but adaptive streams are
@@ -588,6 +716,15 @@ int vu_parse_visitor(const vu_json *j, char *out, int cap)
   e = vu_arr_at(d, 13);
   if (e && e->type == VU_STR && e->str[0]) { vu_str_copy(out, cap, e->str); return 1; }
   return 0;
+}
+
+int vu_parse_continuation(const vu_json *j, char *out, int cap)
+{
+  if (!out || cap <= 0) return 0;
+  out[0] = 0;
+  find_first_string(vu_json_root(j), "nextContinuationData", "continuation", out, cap);
+  if (!out[0]) find_first_string(vu_json_root(j), "continuationCommand", "token", out, cap);
+  return out[0] != 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -651,6 +788,77 @@ int vu_parse_comments(const vu_json *j, vu_comment *out, int max_comments, int *
     find_first_string(vu_json_root(j), "nextContinuationData", "continuation", next_token, next_cap);
   }
   return s.count;
+}
+
+int vu_parse_captions(const vu_json *j, vu_caption_track *out, int max_tracks)
+{
+  const vu_jval *root = vu_json_root(j);
+  const vu_jval *caps = vu_obj_get(root, "captions");
+  const vu_jval *tl = caps ? vu_obj_get(caps, "playerCaptionsTracklistRenderer") : 0;
+  const vu_jval *tracks = tl ? vu_obj_get(tl, "captionTracks") : 0;
+  int n = 0;
+  if (!tracks || tracks->type != VU_ARR) return 0;
+  for (const vu_jval *t = tracks->child; t && n < max_tracks; t = t->next) {
+    const vu_jval *u = vu_obj_get(t, "baseUrl");
+    const vu_jval *lc = vu_obj_get(t, "languageCode");
+    const vu_jval *kd = vu_obj_get(t, "kind");
+    vu_caption_track *dst = &out[n];
+    if (!u || u->type != VU_STR || !u->str[0]) continue;
+    memset(dst, 0, sizeof *dst);
+    vu_str_copy(dst->url, sizeof dst->url, u->str);
+    text_of(vu_obj_get(t, "name"), dst->name, sizeof dst->name);
+    if (lc && lc->type == VU_STR) vu_str_copy(dst->lang, sizeof dst->lang, lc->str);
+    if (!dst->name[0]) vu_str_copy(dst->name, sizeof dst->name, dst->lang[0] ? dst->lang : "Subtitles");
+    dst->is_asr = (kd && kd->type == VU_STR && vu_str_eq(kd->str, "asr")) ? 1 : 0;
+    n++;
+  }
+  return n;
+}
+
+int vu_parse_json3_cues(const vu_json *j, vu_caption_cue *out, int max_cues)
+{
+  const vu_jval *root = vu_json_root(j);
+  const vu_jval *events = vu_obj_get(root, "events");
+  int n = 0, i, k;
+  if (!events || events->type != VU_ARR) return 0;
+  for (const vu_jval *ev = events->child; ev && n < max_cues; ev = ev->next) {
+    const vu_jval *segs = vu_obj_get(ev, "segs");
+    char raw[512];
+    vu_buf b;
+    int start, dur, wi = 0, sp = 0;
+    if (!segs || segs->type != VU_ARR) continue;
+    vu_buf_init(&b, raw, sizeof raw);
+    for (const vu_jval *sg = segs->child; sg; sg = sg->next) {
+      const vu_jval *u = vu_obj_get(sg, "utf8");
+      if (u && u->type == VU_STR) vu_puts(&b, u->str);
+    }
+    if (!raw[0]) continue;
+    start = (int)vu_int_val(vu_obj_get(ev, "tStartMs"), 0);
+    dur = (int)vu_int_val(vu_obj_get(ev, "dDurationMs"), 0);
+    if (dur <= 0) dur = 3000;
+    out[n].start_ms = start;
+    out[n].dur_ms = dur;
+    /* collapse whitespace like Python " ".join(s.split()) */
+    for (i = 0; raw[i] && wi < (int)sizeof out[n].text - 1; i++) {
+      char c = raw[i];
+      if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+        if (wi > 0) sp = 1;
+      } else {
+        if (sp && wi < (int)sizeof out[n].text - 1) { out[n].text[wi++] = ' '; sp = 0; }
+        if (wi < (int)sizeof out[n].text - 1) out[n].text[wi++] = c;
+      }
+    }
+    out[n].text[wi] = 0;
+    if (wi > 0) n++;
+  }
+  /* simple insertion sort by start_ms */
+  for (i = 1; i < n; i++) {
+    vu_caption_cue key = out[i];
+    k = i - 1;
+    while (k >= 0 && out[k].start_ms > key.start_ms) { out[k + 1] = out[k]; k--; }
+    out[k + 1] = key;
+  }
+  return n;
 }
 
 /* ------------------------------------------------------------------ */

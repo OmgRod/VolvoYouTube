@@ -19,6 +19,7 @@ Item {
     property int rootHeight: 1024
     property int layoutState: 0
     property int screen: 0                  // 0 home, 1 detail, 2 player, 3 settings
+    property int settingsReturnScreen: 0
     property int connected: 0
     property int playing: 0
     property int paused: 0
@@ -36,6 +37,7 @@ Item {
     property string logText: ""
     property int cmdWhat: 0
     property int cmdValue: 0
+    property string cmdText: ""
     property string videoView: ""           // Windows only: "VideoView.qml"
     property int videoActive: 0             // Windows only: 1 while a video plays
     property string keyName: ""             // Windows only: PC keyboard input
@@ -84,9 +86,9 @@ Item {
 
     // ---- safe place on the screen ----
     property int areaX: safeX
-    property int areaY: layoutState === 3 && freeY > safeY ? freeY : safeY
+    property int areaY: safeY
     property int areaW: safeWidth > 0 ? safeWidth : width
-    property int areaH: (safeHeight > 0 ? safeHeight : height) - (areaY - safeY)
+    property int areaH: safeHeight > 0 ? safeHeight : height
     property int margin: 20
     property int innerW: areaW - 2 * margin
 
@@ -131,12 +133,18 @@ Item {
     onPlayingChanged: if (playing === 0 && fullscreenMode === 1) exitFullscreen()
 
     // ---- commands to the worker (same numbers as src/app.h) ----
-    function send(what, value) {
+    function send(what, value, text) {
         cmdWhat = what;
         cmdValue = value === undefined ? 0 : value;
+        cmdText = text === undefined ? "" : ("" + text);
+        if (what !== 15) statusText = "Loading...";
         command();
     }
-    function goto(s) { send(15, s); }
+    function navigateTo(s) {
+        if (s === 3 && screen !== 3) settingsReturnScreen = screen;
+        screen = s;
+        send(15, s);
+    }
     function goHome(tab) {
         homeTab = tab === 1 ? 1 : (tab === 2 ? 2 : 0);
         if (homeTab === 1) send(4, 0);
@@ -150,7 +158,12 @@ Item {
     }
     function openItem(i) { if (i >= 0) send(5, i); }
     function openSuggestion(i) { if (i >= 0) send(6, i); }
-    function goBack() { send(7, 0); }
+    function goBack() {
+        var target = screen === 3 ? settingsReturnScreen : (screen === 2 ? 1 : 0);
+        if (target < 0 || target > 3 || target === 3) target = 0;
+        screen = target;
+        send(15, target);
+    }
     function play() { send(8, 0); }
     function togglePause() { send(9, 0); }
     function stopPlay() { send(10, 0); }
@@ -309,7 +322,7 @@ Item {
                 Press {
                     width: 132; height: 54; small: true; quiet: true; label: "Settings"
                     visible: screen !== 3
-                    onHit: plane.goto(3)
+                    onHit: plane.navigateTo(3)
                 }
             }
         }

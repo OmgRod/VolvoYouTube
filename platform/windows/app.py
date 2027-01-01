@@ -32,6 +32,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import webbrowser
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -60,6 +61,10 @@ COMMENT_MAX = 12
 CAPTION_MAX = 4000
 HIST_MAX = 20
 DOWNLOAD_RESERVE_BYTES = 500 * 1024 * 1024  # never fill the disk closer than this
+STREAM_CACHE_WINDOW_MS = 120000
+STREAM_CACHE_MAX_BYTES = 32 * 1024 * 1024
+STREAM_CACHE_MAX_SEGMENT_BYTES = 16 * 1024 * 1024
+STREAM_CACHE_MAX_ENTRIES = 256
 
 
 class DownloadCancelled(Exception):
@@ -421,13 +426,22 @@ def parse_player(data, video):
     if isinstance(sd, dict) and isinstance(sd.get("hls_manifest_url"), str) and not video["hls_url"]:
         video["hls_url"] = sd.get("hls_manifest_url") or ""
     if video["hls_url"] and not video.get("quality"):
-        video["quality"] = "HLS 1080p"
+        choices = []
         for f in (sd.get("adaptiveFormats") if isinstance(sd, dict) else []) or []:
-            if isinstance(f, dict) and "avc1" in (f.get("mimeType") or "") and f.get("qualityLabel"):
-                q = f.get("qualityLabel") or ""
-                if q:
-                    video["quality"] = "HLS " + q
-                break
+            mime = f.get("mimeType") or "" if isinstance(f, dict) else ""
+            if not isinstance(f, dict) or not any(codec in mime for codec in ("avc1", "vp09")):
+                continue
+            label = f.get("qualityLabel") or ""
+            match = re.search(r"(\d+)", label)
+            height = int(f.get("height") or (match.group(1) if match else 0))
+            if label:
+                low = 0 < height <= 360
+                choices.append((0 if low else 1, -height if low else (height or 1000000), label))
+        if choices:
+            best = min(choices)
+            video["quality"] = "HLS " + best[2] if best[0] == 0 else "HLS (360p target)"
+        else:
+            video["quality"] = "HLS (360p target)"
     # Subtitle tracks. The VISIONOS response lists them with a baseUrl that
     # returns json3 cues when fmt=json3 is added.
     caps = data.get("captions") or {}
@@ -570,6 +584,10 @@ class StreamProxy:
         self.urls = {}
         self.lock = threading.Lock()
         self.counter = 0
+        self.segment_meta = {}
+        self.segment_cache = OrderedDict()
+        self.segment_cache_bytes = 0
+        self.segment_cache_group_ms = {}
         self.server = None
         self.port = 0
 
@@ -608,13 +626,14 @@ class StreamProxy:
             return ext
         return ".ts"
 
-    def register(self, url):
+    def register(self, url, duration_ms=0, group=""):
         # FFmpeg's HLS demuxer checks the URL extension of each segment and
         # playlist, so the local URL keeps it (e.g. /u/12.m3u8 or /u/13.ts).
         with self.lock:
             self.counter += 1
             tok = str(self.counter)
             self.urls[tok] = url
+            self.segment_meta[tok] = (int(duration_ms) if duration_ms > 0 else 2000, group or url)
         return "http://127.0.0.1:%d/u/%s%s" % (self.port, tok, self.suffix_for(url))
 
     def register_file(self, path):
@@ -625,6 +644,98 @@ class StreamProxy:
             tok = str(self.counter)
             self.urls[tok] = ("file", str(path))
         return "http://127.0.0.1:%d/u/%s%s" % (self.port, tok, self.suffix_for(path.as_posix()))
+
+    def _cache_remove_locked(self, url):
+        item = self.segment_cache.pop(url, None)
+        if item is None:
+            return
+        data, duration_ms, group = item
+        self.segment_cache_bytes -= len(data)
+        remaining = self.segment_cache_group_ms.get(group, 0) - duration_ms
+        if remaining > 0:
+            self.segment_cache_group_ms[group] = remaining
+        else:
+            self.segment_cache_group_ms.pop(group, None)
+
+    def _cache_get(self, url):
+        with self.lock:
+            item = self.segment_cache.get(url)
+            if item is None:
+                return None
+            self.segment_cache.move_to_end(url)
+            return item[0]
+
+    def _cache_put(self, url, data, duration_ms, group):
+        if not data or len(data) > STREAM_CACHE_MAX_BYTES:
+            return
+        duration_ms = max(1, min(int(duration_ms or 2000), STREAM_CACHE_WINDOW_MS))
+        group = group or url
+        with self.lock:
+            self._cache_remove_locked(url)
+            self.segment_cache[url] = (data, duration_ms, group)
+            self.segment_cache_bytes += len(data)
+            self.segment_cache_group_ms[group] = self.segment_cache_group_ms.get(group, 0) + duration_ms
+            while self.segment_cache_group_ms.get(group, 0) > STREAM_CACHE_WINDOW_MS:
+                oldest = next((key for key, item in self.segment_cache.items() if item[2] == group), None)
+                if oldest is None:
+                    break
+                self._cache_remove_locked(oldest)
+            while (self.segment_cache_bytes > STREAM_CACHE_MAX_BYTES or
+                   len(self.segment_cache) > STREAM_CACHE_MAX_ENTRIES):
+                oldest = next(iter(self.segment_cache), None)
+                if oldest is None:
+                    break
+                self._cache_remove_locked(oldest)
+
+    @staticmethod
+    def _segment_content_type(path, upstream=""):
+        if upstream:
+            return upstream
+        ext = os.path.splitext(path)[1].lower()
+        if ext == ".ts":
+            return "video/mp2t"
+        if ext == ".aac":
+            return "audio/aac"
+        return "application/octet-stream"
+
+    def _send_segment(self, h, path, data, content_type="", range_header=""):
+        start, end = 0, len(data) - 1
+        status = 200
+        match = re.fullmatch(r"bytes=(\d*)-(\d*)", range_header.strip()) if range_header else None
+        if range_header and not match:
+            h.send_error(416)
+            return
+        if match:
+            if match.group(1):
+                start = int(match.group(1))
+                end = int(match.group(2)) if match.group(2) else len(data) - 1
+            else:
+                suffix = int(match.group(2) or 0)
+                if suffix <= 0:
+                    h.send_error(416)
+                    return
+                start = max(0, len(data) - suffix)
+                end = len(data) - 1
+            if start >= len(data) or end < start:
+                h.send_error(416)
+                return
+            end = min(end, len(data) - 1)
+            status = 206
+        body = data[start:end + 1] if data else b""
+        h.send_response(status)
+        h.send_header("Content-Type", self._segment_content_type(path, content_type))
+        h.send_header("Content-Length", str(len(body)))
+        h.send_header("Accept-Ranges", "bytes")
+        if status == 206:
+            h.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, len(data)))
+        h.send_header("Access-Control-Allow-Origin", "*")
+        h.send_header("Connection", "close")
+        h.end_headers()
+        h.close_connection = True
+        try:
+            h.wfile.write(body)
+        except Exception:
+            pass
 
     @staticmethod
     def parse_master(text):
@@ -648,11 +759,11 @@ class StreamProxy:
 
     @staticmethod
     def variant_candidates(entries):
-        """All usable variants, best first: H.264 up to 720p, then VP9, then rest."""
+        """Prefer variants at or below 360p, then codec compatibility and size."""
         def score(inf):
             m = re.search(r"RESOLUTION=(\d+)x(\d+)", inf)
             h = int(m.group(2)) if m else 0
-            return (1 if 0 < h <= 720 else 0, h if 0 < h <= 720 else -h)
+            return h
 
         def rank(inf):
             if "avc1" in inf:
@@ -661,9 +772,16 @@ class StreamProxy:
                 return 1
             return 2
 
+        def bandwidth(inf):
+            m = re.search(r"BANDWIDTH=(\d+)", inf)
+            return int(m.group(1)) if m else 1000000000
+
         def key(e):
-            s = score(e[0])
-            return (rank(e[0]), -s[0], -s[1])
+            height = score(e[0])
+            low = 0 < height <= 360
+            if low:
+                return (0, -height, bandwidth(e[0]), rank(e[0]))
+            return (1, height if height else 1000000, bandwidth(e[0]), rank(e[0]))
 
         cands = [(inf, uri) for inf, uri in entries if uri]
         cands.sort(key=key)
@@ -671,7 +789,7 @@ class StreamProxy:
 
     @staticmethod
     def pick_variant(entries):
-        """Best H.264 variant up to 720p; returns (inf line, uri) or None."""
+        """Best low-bitrate variant, preferring H.264 at or below 360p."""
         cands = StreamProxy.variant_candidates(entries)
         return cands[0] if cands else None
 
@@ -708,7 +826,7 @@ class StreamProxy:
         return None
 
     def rewrite_master(self, text, base_url):
-        """Keep one H.264 video variant (720p when present) and its audio.
+        """Keep one low-bitrate video variant (360p preferred) and its audio.
 
         The YouTube master playlist lists 20+ variants (VP9, AV1, 144p..2160p).
         FFmpeg probes every one of them before playback starts, which takes
@@ -837,15 +955,20 @@ class StreamProxy:
         if "#EXT-X-STREAM-INF:" in text:
             return self.rewrite_master(text, base_url)
         out = []
+        duration_ms = 2000
         for line in text.splitlines():
             if line.startswith("#"):
+                m = re.match(r"#EXTINF:([0-9]+(?:\.[0-9]+)?)", line)
+                if m:
+                    duration_ms = max(1, int(float(m.group(1)) * 1000 + 0.5))
                 def repl(m):
                     u = urllib.parse.urljoin(base_url, m.group(1))
                     return 'URI="%s"' % self.register(u)
                 line = re.sub(r'URI="([^"]+)"', repl, line)
                 out.append(line)
             elif line.strip():
-                out.append(self.register(urllib.parse.urljoin(base_url, line.strip())))
+                out.append(self.register(urllib.parse.urljoin(base_url, line.strip()), duration_ms, base_url))
+                duration_ms = 2000
             else:
                 out.append(line)
         return "\n".join(out) + "\n"
@@ -856,8 +979,10 @@ class StreamProxy:
         if not m:
             h.send_error(404)
             return
+        token = m.group(1)
         with self.lock:
-            url = self.urls.get(m.group(1))
+            url = self.urls.get(token)
+            duration_ms, group = self.segment_meta.get(token, (2000, ""))
         if not url:
             h.send_error(404)
             return
@@ -866,11 +991,18 @@ class StreamProxy:
             return
         headers = {"User-Agent": VUA, "Accept": "*/*"}
         rng = h.headers.get("Range")
+        ext = os.path.splitext(path)[1].lower()
+        cacheable = not head and ext in (".ts", ".m4s", ".aac")
+        if cacheable:
+            cached = self._cache_get(url)
+            if cached is not None:
+                self._send_segment(h, path, cached, range_header=rng or "")
+                return
         # HLS playlists must be fetched whole; FFmpeg sends Range: bytes=0-
         # for them and googlevideo would answer 206 with only part of the list.
         upath = urllib.parse.urlparse(url).path.lower()
         manifest_url = "/api/manifest/hls_" in upath or upath.endswith(".m3u8")
-        if rng and not manifest_url:
+        if rng and not manifest_url and not cacheable:
             headers["Range"] = rng
         r = None
         last_err = None
@@ -915,6 +1047,20 @@ class StreamProxy:
                     pass
             return
         status = getattr(r, "status", 200)
+        if cacheable and status == 200:
+            content_type = r.headers.get("Content-Type") or ""
+            try:
+                body = r.read()
+            except Exception as e:  # noqa: BLE001
+                self.backend.log_line("[proxy] segment read failed: %s" % e)
+                r.close()
+                h.send_error(502, "incomplete media segment")
+                return
+            r.close()
+            if len(body) <= STREAM_CACHE_MAX_SEGMENT_BYTES:
+                self._cache_put(url, body, duration_ms, group or url)
+            self._send_segment(h, path, body, content_type, rng or "")
+            return
         length = r.headers.get("Content-Length")
         buffered = None
         if not length and not head:
@@ -1284,7 +1430,8 @@ class Backend:
         try:
             what = int(self.root.property("cmdWhat") or 0)
             value = int(self.root.property("cmdValue") or 0)
-            search = str(self.root.property("searchText") or "")
+            cmd_text = str(self.root.property("cmdText") or "")
+            search = cmd_text or str(self.root.property("searchText") or "")
         except Exception as e:  # noqa: BLE001
             self.log_line("[view] bad command properties: %s" % e)
             return
@@ -2114,7 +2261,7 @@ class Backend:
                     pass
             if not has and not v.get("playability_reason"):
                 v["playability_reason"] = text if status < 0 else (text2 if status2 < 0 else "No playable stream for this video")
-        raw_url = v.get("hls_url") or v.get("video_url") or ""
+        raw_url = v.get("video_url") or v.get("hls_url") or ""
         if not raw_url:
             self.clear_captions()
             with self.lock:
@@ -2774,9 +2921,9 @@ def run_gui(shots_dir=None):
         sys.stderr.write("PySide6 is missing. Run:  python build.py setup\n")
         return 2
     try:
-        from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+        from PySide6.QtMultimedia import QAudioOutput, QMediaDevices, QMediaPlayer
     except ImportError:
-        QAudioOutput = QMediaPlayer = None
+        QAudioOutput = QMediaDevices = QMediaPlayer = None
 
     app = QGuiApplication(sys.argv)
     app.setApplicationName("VolvoYouTube")
@@ -2789,7 +2936,9 @@ def run_gui(shots_dir=None):
     class Window(QQuickView):
         def __init__(self):
             super().__init__()
-            self.resize(900, 1000)
+            sensus_mode = "--sensus" in sys.argv
+            self.resize(768, 1024) if sensus_mode else self.resize(900, 1000)
+            self.setTitle("VolvoYouTube (Sensus 768x1024)" if sensus_mode else "VolvoYouTube")
             self.setMinimumSize(QSize(600, 700))
             self.setTitle("VolvoYouTube %s - YouTube" % CLIENT_VERSION)
             self.setResizeMode(QQuickView.ResizeMode.SizeRootObjectToView)
@@ -2820,6 +2969,8 @@ def run_gui(shots_dir=None):
             try:
                 self.player = QMediaPlayer(self)
                 self.audio_out = QAudioOutput(self)
+                self.audio_out.setDevice(QMediaDevices.defaultAudioOutput())
+                self.audio_out.setMuted(False)
                 self.audio_out.setVolume(0.9)
                 self.player.setAudioOutput(self.audio_out)
                 self.player.mediaStatusChanged.connect(self._media_status)
@@ -3083,6 +3234,8 @@ def main(argv=None):
         if a == "--shots" and i + 1 < len(args):
             shots = args[i + 1]
             i += 1
+        elif a == "--sensus":
+            pass
         elif a == "--selftest":
             return selftest()
         elif a == "--check":

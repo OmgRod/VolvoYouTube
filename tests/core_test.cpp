@@ -159,13 +159,15 @@ int main()
     CHECK_STR(tok, "COMMENT_TOKEN");
   }
 
-  /* ---- player: VISIONOS HLS only ---- */
+  /* ---- player: prefer the muxed 360p stream over HLS ---- */
   {
     vu_json j; const vu_jval *root = 0;
     const char *json =
       "{\"playabilityStatus\":{\"status\":\"OK\"},\"videoDetails\":{\"videoId\":\"cur00000001\",\"title\":\"Player Title\","
       "\"lengthSeconds\":\"125\",\"author\":\"Player Author\"},"
       "\"streamingData\":{\"hlsManifestUrl\":\"https://manifest.googlevideo.com/api/manifest/hls_variant/test/index.m3u8\","
+      "\"formats\":[{\"itag\":18,\"url\":\"https://rr1.googlevideo.com/videoplayback?id=x&itag=18\","
+      "\"mimeType\":\"video/mp4; codecs=\\\"avc1.42001E, mp4a.40.2\\\"\",\"qualityLabel\":\"360p\",\"width\":640,\"height\":360}],"
       "\"adaptiveFormats\":[{\"itag\":137,\"mimeType\":\"video/mp4; codecs=\\\"avc1.640028\\\"\",\"qualityLabel\":\"1080p\"},"
       "{\"itag\":140,\"mimeType\":\"audio/mp4; codecs=\\\"mp4a.40.2\\\"\"}]}}";
     CHECK(run_json(json, j, root));
@@ -174,9 +176,28 @@ int main()
     CHECK(vu_parse_player(&j, &video));
     CHECK(video.has_stream);
     CHECK_STR(video.hls_url, "https://manifest.googlevideo.com/api/manifest/hls_variant/test/index.m3u8");
-    CHECK(video.video_url[0] == 0);
+    CHECK(std::strstr(video.video_url, "itag=18") != 0);
+    CHECK_STR(video.quality, "360p");
     CHECK(video.duration_ms == 125000);
     CHECK(video.is_live == 0);
+  }
+
+  /* ---- player: HLS metadata reports the <=360p rendition, not first 1080p ---- */
+  {
+    vu_json j; const vu_jval *root = 0;
+    const char *json =
+      "{\"playabilityStatus\":{\"status\":\"OK\"},\"videoDetails\":{\"videoId\":\"cur00000001\"},"
+      "\"streamingData\":{\"hlsManifestUrl\":\"https://manifest.googlevideo.com/api/manifest/hls_variant/test/index.m3u8\","
+      "\"adaptiveFormats\":[{\"itag\":137,\"mimeType\":\"video/mp4; codecs=\\\"avc1.640028\\\"\",\"qualityLabel\":\"1080p\",\"height\":1080},"
+      "{\"itag\":242,\"mimeType\":\"video/webm; codecs=\\\"vp09.00.21.08\\\"\",\"qualityLabel\":\"360p\",\"height\":360},"
+      "{\"itag\":140,\"mimeType\":\"audio/mp4; codecs=\\\"mp4a.40.2\\\"\"}]}}";
+    CHECK(run_json(json, j, root));
+    std::memset(&video, 0, sizeof video);
+    vu_str_copy(video.id, sizeof video.id, "cur00000001");
+    CHECK(vu_parse_player(&j, &video));
+    CHECK(video.video_url[0] == 0);
+    CHECK_STR(video.quality, "HLS 360p");
+    CHECK(video.height == 360);
   }
 
   /* ---- player: muxed itag 18 mp4 (ANDROID_VR fallback) ---- */
